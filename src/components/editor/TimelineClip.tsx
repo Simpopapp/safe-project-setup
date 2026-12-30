@@ -78,7 +78,9 @@ export function TimelineClip({
   onActivate,
   onTrim,
 }: TimelineClipProps) {
-  const label = clip.type === "text" ? clip.text || "Texto" : (asset?.name ?? "Clipe");
+  const base = clip.type === "text" ? clip.text || "Texto" : (asset?.name ?? "Clipe");
+  const frozen = clip.type === "media" && clip.freeze === true;
+  const label = frozen ? `${base} · congelado` : base;
   return (
     <div
       data-testid={`clip-${clip.id}`}

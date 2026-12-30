@@ -36,6 +36,18 @@ export interface FramePlan {
   layers: FrameLayer[];
 }
 
+/**
+ * Instante da mídia que corresponde a um clipe num tempo da timeline.
+ *
+ * É a única regra de mapeamento do editor: prévia, exportação e navegação usam
+ * esta função, então um clipe congelado (A14) mostra o mesmo quadro em todos
+ * os lugares e um clipe normal anda junto com a timeline.
+ */
+export function sourceTimeAt(clip: MediaClip, time: number): number {
+  if (clip.freeze) return clip.inPoint;
+  return clip.inPoint + Math.max(0, time - clip.start);
+}
+
 /** Clipe visível em um instante numa trilha; o último início vence. */
 export function activeClipAt(project: Project, trackId: string, time: number): Clip | undefined {
   let active: Clip | undefined;
@@ -92,13 +104,13 @@ export function buildFramePlan(project: Project, time: number): FramePlan {
 
     if (inTransition && previous && previous.type === "media") {
       const tail: MediaClip = previous;
-      const tailTime = tail.inPoint + Math.max(0, tail.duration - 0.05);
+      const tailTime = sourceTimeAt(tail, tail.start + Math.max(0, tail.duration - 0.05));
       const tailLayer = mediaLayer(project, tail, tailTime, 1, 0);
       if (tailLayer) layers.push(tailLayer);
     }
 
     const progress = inTransition ? Math.min(1, Math.max(0, elapsed / transitionLength)) : 1;
-    const sourceTime = clip.inPoint + elapsed;
+    const sourceTime = sourceTimeAt(clip, safeTime);
     const slide = clip.transition === "deslizar" && inTransition ? -1 + progress : 0;
     const layer = mediaLayer(project, clip, sourceTime, progress, slide);
     if (layer) layers.push(layer);

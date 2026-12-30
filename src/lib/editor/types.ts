@@ -60,6 +60,10 @@ export interface MediaClip extends ClipBase {
   muted: boolean;
   hidden: boolean;
   transform: ClipTransform;
+  /** Quadro congelado (A14): desenha sempre o quadro em `inPoint`, sem som. */
+  freeze?: boolean;
+  /** Marca o vídeo cujo áudio já foi jogado numa trilha própria (A18). */
+  audioDetached?: boolean;
 }
 
 export interface TextClip extends ClipBase {

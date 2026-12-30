@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildFramePlan } from "./frame";
-import { addMediaClip, addTextClip, updateMediaClip } from "./operations";
+import { addMediaClip, addTextClip, freezeFrame, updateMediaClip } from "./operations";
 import { createProject } from "./project";
 import type { MediaAsset, MediaClip, Project, Track } from "./types";
 
@@ -117,6 +117,26 @@ describe("buildFramePlan", () => {
 
     const layer = buildFramePlan(edited, 5.5).layers.at(-1);
     if (layer?.kind === "media") expect(layer.slide).toBeCloseTo(-0.5);
+  });
+
+  it("congela o quadro: o instante da fonte não anda com a timeline", () => {
+    const { project, videoTrack } = setup();
+    const withClip = addMediaClip(project, { assetId: "a1", trackId: videoTrack.id, start: 0 });
+    const clip = withClip.clips[0] as MediaClip;
+    const frozen = freezeFrame(withClip, clip.id, 4, 2);
+    const held = frozen.clips.find((item) => item.type === "media" && item.freeze);
+    expect(held).toBeDefined();
+
+    const first = buildFramePlan(frozen, 4.1).layers.find(
+      (layer) => layer.kind === "media" && layer.clip.freeze,
+    );
+    const later = buildFramePlan(frozen, 5.9).layers.find(
+      (layer) => layer.kind === "media" && layer.clip.freeze,
+    );
+    if (first?.kind === "media" && later?.kind === "media") {
+      expect(first.sourceTime).toBeCloseTo(4);
+      expect(later.sourceTime).toBeCloseTo(4);
+    }
   });
 
   it("desenha texto por cima da composição", () => {

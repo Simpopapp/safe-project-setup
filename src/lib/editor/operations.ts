@@ -141,17 +141,20 @@ export function trimClip(
   if (!clip || clip.locked) return project;
 
   const asset = clip.type === "media" ? project.assets[clip.assetId] : undefined;
-  const sourceLimit = asset ? asset.duration : Number.POSITIVE_INFINITY;
+  // O quadro congelado (A14) não tem origem a percorrer: o quadro é fixo, então
+  // aparar só muda quanto tempo ele fica na tela.
+  const frozen = clip.type === "media" && clip.freeze === true;
+  const sourceLimit = asset && !frozen ? asset.duration : Number.POSITIVE_INFINITY;
 
   if (edge === "start") {
     const maxStart = clip.start + clip.duration - MIN_CLIP_DURATION;
-    const minStart = Math.max(0, clip.start - clip.inPoint);
+    const minStart = frozen ? 0 : Math.max(0, clip.start - clip.inPoint);
     const start = Math.min(maxStart, Math.max(minStart, clip.start + delta));
     const shift = start - clip.start;
     return replaceClip(project, clipId, {
       ...clip,
       start,
-      inPoint: clip.inPoint + shift,
+      inPoint: frozen ? clip.inPoint : clip.inPoint + shift,
       duration: clip.duration - shift,
     });
   }
@@ -172,12 +175,14 @@ export function splitClip(project: Project, clipId: string, at: number): Project
   }
 
   const left: Clip = { ...clip, duration: offset };
+  const frozen = clip.type === "media" && clip.freeze === true;
   const right: Clip = {
     ...clip,
     id: newId(clip.type === "text" ? "text" : "clip"),
     start: clip.start + offset,
     duration: clip.duration - offset,
-    inPoint: clip.inPoint + offset,
+    // Congelado continua no mesmo quadro; o resto acompanha a origem.
+    inPoint: frozen ? clip.inPoint : clip.inPoint + offset,
   };
 
   return withClips(
@@ -226,6 +231,107 @@ export function duplicateClip(project: Project, clipId: string): Project {
     start: clip.start + clip.duration,
   };
   return withClips(project, [...project.clips, copy]);
+}
+
+/** Duração inicial de um quadro congelado, em segundos (A14). */
+export const FREEZE_DURATION = 2;
+
+/**
+ * Congela o quadro do playhead num clipe próprio (A14).
+ *
+ * O clipe sob o playhead é dividido e o congelado entra entre as duas metades;
+ * o que vinha depois, na mesma trilha, anda para a direita para abrir espaço.
+ * O quadro fica guardado em `inPoint`, então zoom, filtro e duração continuam
+ * editáveis como em qualquer outro clipe.
+ */
+export function freezeFrame(
+  project: Project,
+  clipId: string,
+  at: number,
+  duration: number = FREEZE_DURATION,
+): Project {
+  const clip = project.clips.find((item) => item.id === clipId);
+  if (!clip || clip.locked || clip.type !== "media" || clip.freeze) return project;
+
+  const inside =
+    at > clip.start + MIN_CLIP_DURATION && at < clip.start + clip.duration - MIN_CLIP_DURATION;
+  if (!inside) return project;
+
+  const sourceTime = clip.inPoint + (at - clip.start);
+  const held = Math.max(MIN_CLIP_DURATION, duration);
+  const split = splitClip(project, clipId, at);
+
+  const shifted: Project = {
+    ...split,
+    clips: split.clips.map((item) =>
+      item.trackId === clip.trackId && item.start >= at - 0.001
+        ? { ...item, start: item.start + held }
+        : item,
+    ),
+  };
+
+  const frozen: MediaClip = {
+    ...clip,
+    id: newId("clip"),
+    start: at,
+    duration: held,
+    inPoint: sourceTime,
+    transition: "none",
+    muted: true,
+    volume: 0,
+    freeze: true,
+    audioDetached: false,
+    locked: false,
+  };
+
+  return withClips(shifted, [...shifted.clips, frozen]);
+}
+
+/**
+ * Separa o áudio do vídeo numa trilha própria (A18).
+ *
+ * O clipe original fica mudo e marcado; a cópia na trilha de áudio nasce
+ * sincronizada e depois anda sozinha. É uma operação só, então desfazer devolve
+ * os dois lados de uma vez.
+ */
+export function detachAudio(
+  project: Project,
+  clipId: string,
+): { project: Project; audioClipId?: string } {
+  const clip = project.clips.find((item) => item.id === clipId);
+  if (!clip || clip.locked || clip.type !== "media" || clip.freeze) return { project };
+
+  const asset = project.assets[clip.assetId];
+  if (!asset || !asset.hasAudio) return { project };
+
+  const sourceTrack = project.tracks.find((item) => item.id === clip.trackId);
+  if (!sourceTrack || sourceTrack.kind === "audio") return { project };
+
+  const audioTrack = project.tracks.find((item) => item.kind === "audio");
+  if (!audioTrack) return { project };
+
+  const detached: MediaClip = {
+    ...clip,
+    id: newId("clip"),
+    trackId: audioTrack.id,
+    filter: "none",
+    filterIntensity: 1,
+    transition: "none",
+    transform: { x: 0, y: 0, scale: 1 },
+    freeze: false,
+    audioDetached: false,
+  };
+
+  const next = withClips(project, [
+    ...project.clips.map((item) =>
+      item.id === clipId && item.type === "media"
+        ? { ...item, muted: true, audioDetached: true }
+        : item,
+    ),
+    detached,
+  ]);
+
+  return { project: next, audioClipId: detached.id };
 }
 
 export type MediaClipPatch = Partial<Omit<MediaClip, "id" | "type" | "trackId" | "assetId">>;

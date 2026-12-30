@@ -505,4 +505,29 @@ Editor de vídeo para terminar um vídeo com cara profissional em minutos, sem s
 - Ele cobre 25 itens, quase todos só em parte. Nenhum item deste catálogo deve ser marcado como pronto sem passar pela seção 5.
 - Fade de áudio não existe ainda (apenas fade de imagem).
 
+## 13. Decisões registradas — F1, linha do tempo (A14, A15, A18, A25, A26)
+
+### 13.1 Quadro congelado (A14)
+- O congelado é um `MediaClip` normal com `freeze: true` e o quadro guardado em `inPoint`. Nada de tipo novo de clipe: zoom, filtro, transição e duração continuam valendo sem duplicar caminho no renderizador.
+- `freezeFrame` divide o clipe sob o playhead, insere o congelado entre as duas metades e empurra o resto da trilha pela duração do congelado (inserção com ripple na própria trilha). Congelar fora do clipe ou congelar um congelado é recusado, não "corrigido" em silêncio.
+- O mapeamento tempo da timeline → instante da fonte passou a ter uma única função (`sourceTimeAt`, em `frame.ts`), usada pela prévia, pela exportação e pela navegação: é isso que garante o mesmo quadro nos três lugares.
+- Congelado nasce mudo e com volume 0: quadro parado não tem som. Aparar e dividir um congelado não mexem no `inPoint` — o quadro é fixo, só a duração muda.
+
+### 13.2 Separar áudio (A18)
+- O clipe de vídeo fica `muted: true` e marcado com `audioDetached`; o áudio vira um `MediaClip` na trilha `audio` com o mesmo ativo, `start`, `duration`, `inPoint` e volume.
+- É uma operação só, então desfazer devolve os dois lados de uma vez (regra do histórico: uma ação = um passo).
+- Recusado quando o ativo não tem áudio, quando o clipe já está na trilha de áudio e quando é quadro congelado.
+- Se o vídeo estava mudo, o áudio separado nasce mudo também: separar não muda o som sem o usuário pedir.
+
+### 13.3 Navegação, loop e velocidade (A25, A26)
+- "Cortes" são as bordas de todos os clipes (`navigation.ts`), sem repetição. Anterior/próximo pulam para a borda mais próxima à esquerda/direita; início e fim são 0 e a duração.
+- Loop, velocidade (0,25×–2×) e modo só áudio vivem só no estado da prévia: `export.ts` mantém o próprio relógio e continua exportando em 1×, com imagem.
+- "Tocar seleção" define um trecho explícito; qualquer seek manual limpa esse trecho. Com loop ligado e clipes selecionados, o loop roda no trecho selecionado; sem seleção, no projeto inteiro.
+- Atalhos: espaço toca/pausa, Home/End vão ao início/fim, ←/→ pulam cortes.
+
+### 13.4 Reverter clipe (A15) — pendente com motivo técnico
+- A prévia e a exportação compartilham o renderizador, mas a exportação é gravada em tempo real pelo `MediaRecorder`: elemento de mídia não toca para trás, e pedir instantes decrescentes da fonte quebra a garantia de prévia igual à exportação.
+- Reverter de verdade (vídeo e áudio invertidos, com progresso) exige trocar o caminho de exportação por um pipeline quadro a quadro com timestamp próprio (WebCodecs + muxer, ou cache de quadros decodificados por clipe).
+- Decisão: não simular. A15 permanece aberto até esse pipeline existir; nenhuma parte do item foi marcada como pronta.
+
 OBS: NÃO REDUZIR O ESCOPO DO PROJETO, SE NÃO COUBER NO BUDGET AGENTICO USAR TUDO ATÉ ACABAR MESMO QUE ISSO SIGNIFIQUE NÃO ENTREGAR TUDO NAQUELA RODADA, MAS JAMAIS - NUNCA LIMITAR O PROGRESSO DE UM ROUND PRA TER CERTEZA QUE VAI CABER NO BUDGET, ISSO É ERRADO, O CERTO É ESGOTAR O BUDGET TENTANDO, MESMO QUE ISSO SIGNIFIQUE EVENTUALMENTE PARAR DO NADA POR INCAPACIDADE TECNICA DE PROSSEGUIR. NÃO PLANEJE EXECUTAR UMA FASE CURTA, PLANEJE COMPLETAR TUDO MESMO QUE O BUDGET PAREÇA NÃO SUPORTAR, ISSO PERMITIRÁ O MAXIMO DE AVANÇO POR TURNO E IMPEDIRÁ PARAR ANTES DA HORA POR MEDO DE NÃO CONCLUIR O QUE VC SE PROPÔS. (PREZE SEMPRE PELA MAXIMA QUALIDADE DE TODOS OS RECURSOS, NUNCA PELO MINIMO, NUNCA COMO SE FOSSEM MERAS TASKS A SEREM RISCADAS)

@@ -1,4 +1,4 @@
-import { Copy, Scissors, Trash2 } from "lucide-react";
+import { AudioLines, Copy, Scissors, Snowflake, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { FILTERS, TRANSITIONS } from "@/lib/editor/looks";
@@ -15,6 +15,10 @@ interface InspectorProps {
   onSplit: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
+  /** A14 — congelar o quadro do playhead. */
+  onFreeze: () => void;
+  /** A18 — separar o áudio numa trilha própria. */
+  onDetach: () => void;
 }
 
 const selectClass =
@@ -43,11 +47,34 @@ function MediaControls({
   const asset = project.assets[clip.assetId];
   return (
     <div className="flex flex-col gap-3">
-      <p className="truncate text-xs font-medium">{asset?.name ?? "Clipe"}</p>
+      <p className="truncate text-xs font-medium">
+        {clip.freeze ? `Quadro congelado · ${asset?.name ?? "clipe"}` : (asset?.name ?? "Clipe")}
+      </p>
       <p className="text-[11px] text-muted-foreground">
         {formatTime(clip.start)} → {formatTime(clip.start + clip.duration)} · fonte em{" "}
         {formatTime(clip.inPoint)}
       </p>
+
+      {clip.freeze ? (
+        <Field label={`Duração do congelado · ${clip.duration.toFixed(1)}s`}>
+          <input
+            type="range"
+            min={5}
+            max={100}
+            value={Math.round(clip.duration * 10)}
+            className={rangeClass}
+            aria-label="Duração do quadro congelado"
+            data-testid="freeze-duration"
+            onChange={(event) =>
+              onMediaPatch(
+                clip.id,
+                { duration: Number(event.target.value) / 10 },
+                "Duração do congelado",
+              )
+            }
+          />
+        </Field>
+      ) : null}
 
       <Field label="Filtro">
         <select
@@ -282,7 +309,15 @@ export function Inspector({
   onSplit,
   onDuplicate,
   onDelete,
+  onFreeze,
+  onDetach,
 }: InspectorProps) {
+  const asset = clip && clip.type === "media" ? project.assets[clip.assetId] : undefined;
+  const track = clip ? project.tracks.find((item) => item.id === clip.trackId) : undefined;
+  const canFreeze = clip?.type === "media" && !clip.freeze && asset?.kind === "video";
+  const canDetach =
+    clip?.type === "media" && !clip.freeze && (asset?.hasAudio ?? false) && track?.kind !== "audio";
+
   return (
     <aside className="flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-card p-3 md:w-72">
       <h2 className="text-sm font-semibold">Propriedades</h2>
@@ -306,6 +341,35 @@ export function Inspector({
               <Trash2 className="size-3.5" />
             </Button>
           </div>
+
+          {clip.type === "media" ? (
+            <div className="flex flex-col gap-1">
+              {canFreeze ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onFreeze}
+                  title="Congelar o quadro do playhead num clipe próprio"
+                  data-testid="freeze-button"
+                >
+                  <Snowflake className="mr-1 size-3.5" />
+                  Congelar quadro
+                </Button>
+              ) : null}
+              {canDetach ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onDetach}
+                  title="Jogar o áudio numa trilha própria"
+                  data-testid="detach-button"
+                >
+                  <AudioLines className="mr-1 size-3.5" />
+                  Separar áudio
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </>
       ) : (
         <div className="flex flex-col gap-3">

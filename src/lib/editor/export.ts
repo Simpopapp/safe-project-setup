@@ -1,4 +1,4 @@
-import { buildFramePlan, paintFrame } from "./frame";
+import { buildFramePlan, paintFrame, sourceTimeAt } from "./frame";
 import { outputSize, projectDuration } from "./project";
 import type { MediaClip, Project } from "./types";
 
@@ -158,8 +158,15 @@ export async function exportProject(request: ExportRequest): Promise<ExportResul
         if (!element.paused) element.pause();
         continue;
       }
-      const target = clip.inPoint + Math.max(0, time - clip.start);
-      if (Math.abs(element.currentTime - target) > 0.3) element.currentTime = target;
+      const target = sourceTimeAt(clip, time);
+      // Congelado (A14) só precisa do quadro certo parado: nunca toca.
+      if (Math.abs(element.currentTime - target) > (clip.freeze ? 0.02 : 0.3)) {
+        element.currentTime = target;
+      }
+      if (clip.freeze) {
+        if (!element.paused) element.pause();
+        continue;
+      }
       if (element.paused) void element.play().catch(() => undefined);
     }
 

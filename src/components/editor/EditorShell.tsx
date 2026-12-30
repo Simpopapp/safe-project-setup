@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pause, Play, Redo2, RotateCcw, Type, Undo2 } from "lucide-react";
+import { Redo2, Type, Undo2 } from "lucide-react";
 
 import { BatchPanel } from "@/components/editor/BatchPanel";
 import { ExportPanel } from "@/components/editor/ExportPanel";
@@ -7,13 +7,17 @@ import { Inspector } from "@/components/editor/Inspector";
 import { MediaLibrary } from "@/components/editor/MediaLibrary";
 import { PreviewStage } from "@/components/editor/PreviewStage";
 import { Timeline } from "@/components/editor/Timeline";
+import { TransportBar } from "@/components/editor/TransportBar";
 import { useClipArt } from "@/components/editor/useClipArt";
 import { Button } from "@/components/ui/button";
 import { deleteClips, duplicateClips, updateMediaClips } from "@/lib/editor/batch";
 import { addMarker } from "@/lib/editor/markers";
+import { clipRange, nextCut, previousCut, type TimeRange } from "@/lib/editor/navigation";
 import {
   addMediaClip,
   addTextClip,
+  detachAudio,
+  freezeFrame,
   splitAllAt,
   splitClip,
   updateMediaClip,
@@ -62,6 +66,10 @@ export function EditorShell() {
   const [multiSelect, setMultiSelect] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [loop, setLoop] = useState(false);
+  const [audioOnly, setAudioOnly] = useState(false);
+  const [playRange, setPlayRange] = useState<TimeRange | null>(null);
   const [zoom, setZoom] = useState(90);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [ripple, setRipple] = useState(true);
@@ -78,6 +86,7 @@ export function EditorShell() {
     [project.clips, selection],
   );
   const selectedId = selectedIds.length === 1 ? selectedIds[0]! : null;
+  const selectionRange = useMemo(() => clipRange(project, selectedIds), [project, selectedIds]);
   const selectedClip = useMemo(
     () => project.clips.find((clip) => clip.id === selectedId) ?? null,
     [project.clips, selectedId],
@@ -133,17 +142,35 @@ export function EditorShell() {
     return () => window.clearTimeout(timer);
   }, [project, blobs, restored]);
 
-  // ---- Reprodução ---------------------------------------------------------
+  // ---- Reprodução (A25, A26) ----------------------------------------------
+  // Trecho tocado: a seleção explícita ("tocar seleção"), o trecho selecionado
+  // quando o loop está ligado, ou a timeline inteira.
+  const playbackBounds = useMemo<TimeRange>(() => {
+    if (playRange) return playRange;
+    if (loop && selectionRange) return selectionRange;
+    return { start: 0, end: duration };
+  }, [playRange, loop, selectionRange, duration]);
+
   useEffect(() => {
     if (!playing) return;
     let handle = 0;
-    const startedAt = performance.now();
-    const base = time;
+    const start = playbackBounds.start;
+    const end = Math.max(start + 0.01, playbackBounds.end);
+    let base = time < start || time >= end ? start : time;
+    let startedAt = performance.now();
 
     const step = () => {
-      const next = base + (performance.now() - startedAt) / 1000;
-      if (next >= duration) {
-        setTime(duration);
+      // A velocidade vale só para a prévia: a exportação tem o seu próprio relógio.
+      const next = base + ((performance.now() - startedAt) / 1000) * rate;
+      if (next >= end) {
+        if (loop) {
+          base = start;
+          startedAt = performance.now();
+          setTime(start);
+          handle = requestAnimationFrame(step);
+          return;
+        }
+        setTime(end);
         setPlaying(false);
         return;
       }
@@ -154,15 +181,41 @@ export function EditorShell() {
     return () => cancelAnimationFrame(handle);
     // `time` de propósito fora das dependências: é o ponto de partida do relógio.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, duration]);
+  }, [playing, playbackBounds, rate, loop]);
 
   const seek = useCallback(
     (next: number) => {
       setPlaying(false);
+      setPlayRange(null);
       setTime(Math.min(Math.max(0, next), Math.max(0, duration)));
     },
     [duration],
   );
+
+  const handlePlayPause = useCallback(() => {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (time < playbackBounds.start || time >= playbackBounds.end) setTime(playbackBounds.start);
+    setPlaying(true);
+  }, [playing, time, playbackBounds]);
+
+  const previousCutTime = previousCut(project, time);
+  const nextCutTime = nextCut(project, time);
+
+  const handlePlaySelection = () => {
+    if (!selectionRange) {
+      setStatus("Selecione um clipe na timeline para tocar só ele.");
+      return;
+    }
+    setPlayRange(selectionRange);
+    setTime(selectionRange.start);
+    setPlaying(true);
+    setStatus(
+      `Tocando a seleção de ${formatTime(selectionRange.start)} a ${formatTime(selectionRange.end)}.`,
+    );
+  };
 
   // ---- Ações --------------------------------------------------------------
   const handleImport = async (files: FileList) => {
@@ -286,6 +339,34 @@ export function EditorShell() {
     if (next !== project) apply(next, label);
   };
 
+  const handleFreeze = () => {
+    if (!selectedClip || selectedClip.type !== "media") return;
+    const next = freezeFrame(project, selectedClip.id, time);
+    if (next === project) {
+      setStatus("Coloque a cabeça de reprodução dentro do clipe para congelar o quadro.");
+      return;
+    }
+    const created = next.clips.find(
+      (clip) =>
+        clip.type === "media" && clip.freeze && !project.clips.some((item) => item.id === clip.id),
+    );
+    apply(next, "Congelar quadro");
+    if (created) setSelectedIds([created.id]);
+    setStatus("Quadro congelado criado. Arraste a borda do clipe para mudar a duração.");
+  };
+
+  const handleDetach = () => {
+    if (!selectedClip || selectedClip.type !== "media") return;
+    const result = detachAudio(project, selectedClip.id);
+    if (result.project === project) {
+      setStatus("Este clipe não tem áudio para separar.");
+      return;
+    }
+    apply(result.project, "Separar áudio");
+    if (result.audioClipId) setSelectedIds([result.audioClipId]);
+    setStatus("Áudio separado: agora ele anda na própria trilha.");
+  };
+
   const handleAspect = (aspect: AspectId) => {
     const size = ASPECTS[aspect];
     apply(
@@ -327,7 +408,27 @@ export function EditorShell() {
 
       if (event.key === " ") {
         event.preventDefault();
-        setPlaying((current) => !current);
+        handlePlayPause();
+        return;
+      }
+      if (event.key === "Home") {
+        event.preventDefault();
+        seek(0);
+        return;
+      }
+      if (event.key === "End") {
+        event.preventDefault();
+        seek(duration);
+        return;
+      }
+      if (event.key === "ArrowLeft" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        seek(previousCut(project, time) ?? 0);
+        return;
+      }
+      if (event.key === "ArrowRight" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        seek(nextCut(project, time) ?? duration);
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
@@ -421,42 +522,43 @@ export function EditorShell() {
         />
 
         <div className="flex min-h-0 flex-1 flex-col bg-muted/30">
-          <PreviewStage project={view} urls={urls} time={time} playing={playing} />
+          <PreviewStage
+            project={view}
+            urls={urls}
+            time={time}
+            playing={playing}
+            rate={rate}
+            audioOnly={audioOnly}
+          />
 
-          <div className="flex items-center gap-2 border-t border-border bg-card px-3 py-2">
-            <Button
-              size="sm"
-              onClick={() => {
-                if (!playing && time >= duration && duration > 0) setTime(0);
-                setPlaying((current) => !current);
-              }}
-              disabled={duration === 0}
-              data-testid="play-button"
-              title="Reproduzir (espaço)"
-            >
-              {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => seek(0)}
-              title="Voltar ao início"
-              aria-label="Voltar ao início"
-            >
-              <RotateCcw className="size-4" />
-            </Button>
-            <span className="font-mono text-xs text-muted-foreground" data-testid="time-display">
-              {formatTime(time)} / {formatTime(duration)}
-            </span>
-            {selectedClip ? (
-              <span className="truncate text-[11px] text-muted-foreground">
-                Selecionado:{" "}
-                {selectedClip.type === "text"
-                  ? selectedClip.text
-                  : project.assets[selectedClip.assetId]?.name}
-              </span>
-            ) : null}
-          </div>
+          <TransportBar
+            time={time}
+            duration={duration}
+            playing={playing}
+            rate={rate}
+            loop={loop}
+            audioOnly={audioOnly}
+            hasSelection={selectionRange !== null}
+            selectionLabel={
+              selectedClip
+                ? `Selecionado: ${
+                    selectedClip.type === "text"
+                      ? selectedClip.text
+                      : project.assets[selectedClip.assetId]?.name
+                  }`
+                : null
+            }
+            canGoBack={previousCutTime !== undefined}
+            canGoForward={nextCutTime !== undefined}
+            onPlayPause={handlePlayPause}
+            onSeek={seek}
+            onRate={setRate}
+            onToggleLoop={() => setLoop((current) => !current)}
+            onToggleAudioOnly={() => setAudioOnly((current) => !current)}
+            onPlaySelection={handlePlaySelection}
+            onPreviousCut={() => seek(previousCutTime ?? 0)}
+            onNextCut={() => seek(nextCutTime ?? duration)}
+          />
         </div>
 
         {selectedIds.length > 1 ? (
@@ -476,6 +578,8 @@ export function EditorShell() {
             onSplit={handleSplit}
             onDuplicate={handleDuplicate}
             onDelete={handleDelete}
+            onFreeze={handleFreeze}
+            onDetach={handleDetach}
           />
         )}
       </div>

@@ -5,6 +5,8 @@ import {
   addTextClip,
   canPlace,
   deleteClip,
+  detachAudio,
+  freezeFrame,
   moveClip,
   splitAllAt,
   splitClip,
@@ -247,5 +249,136 @@ describe("addTextClip", () => {
     expect(clip?.type).toBe("text");
     if (clip?.type === "text") expect(clip.text).toBe("Olá");
     expect(projectDuration(project)).toBeCloseTo(clip ? clip.start + clip.duration : 0);
+  });
+});
+
+describe("freezeFrame", () => {
+  function single(duration = 10): Project {
+    const base = withAssets(createProject(), [videoAsset("a1", duration)]);
+    return addMediaClip(base, { assetId: "a1", trackId: track(base, "video").id, start: 0 });
+  }
+
+  it("cria o congelado no playhead e abre espaço na trilha", () => {
+    const project = single(10);
+    const clip = onlyClip(project);
+    const result = freezeFrame(project, clip.id, 4, 2);
+    const frozen = result.clips.find((item) => item.type === "media" && item.freeze);
+
+    expect(frozen).toBeDefined();
+    if (frozen?.type !== "media") throw new Error("clipe congelado esperado");
+    expect(frozen.start).toBeCloseTo(4);
+    expect(frozen.duration).toBeCloseTo(2);
+    expect(frozen.inPoint).toBeCloseTo(4);
+    expect(frozen.muted).toBe(true);
+
+    const right = result.clips.find(
+      (item) => item.type === "media" && !item.freeze && item.start >= 6,
+    );
+    expect(right?.start).toBeCloseTo(6);
+    expect(projectDuration(result)).toBeCloseTo(12);
+  });
+
+  it("recusa congelar fora do clipe e congelar um congelado", () => {
+    const project = single(10);
+    const clip = onlyClip(project);
+    expect(freezeFrame(project, clip.id, 20)).toBe(project);
+    expect(freezeFrame(project, clip.id, 0)).toBe(project);
+
+    const withFreeze = freezeFrame(project, clip.id, 4);
+    const frozen = withFreeze.clips.find((item) => item.type === "media" && item.freeze);
+    expect(frozen).toBeDefined();
+    if (frozen) expect(freezeFrame(withFreeze, frozen.id, 5)).toBe(withFreeze);
+  });
+
+  it("mantém o mesmo quadro ao aparar e ao dividir o congelado", () => {
+    const project = single(10);
+    const clip = onlyClip(project);
+    const withFreeze = freezeFrame(project, clip.id, 4, 3);
+    const frozen = withFreeze.clips.find((item) => item.type === "media" && item.freeze);
+    if (!frozen) throw new Error("clipe congelado esperado");
+
+    const trimmed = withFreeze.clips.find((item) => item.id === frozen.id) as MediaClip;
+    const shortened = trimClip(withFreeze, frozen.id, "start", 1);
+    const afterTrim = shortened.clips.find((item) => item.id === frozen.id) as MediaClip;
+    expect(afterTrim.inPoint).toBeCloseTo(trimmed.inPoint);
+    expect(afterTrim.start).toBeCloseTo(5);
+    expect(afterTrim.duration).toBeCloseTo(2);
+
+    const stretched = trimClip(withFreeze, frozen.id, "end", 10);
+    const afterStretch = stretched.clips.find((item) => item.id === frozen.id) as MediaClip;
+    expect(afterStretch.duration).toBeCloseTo(13);
+
+    const split = splitClip(withFreeze, frozen.id, 5.5);
+    const halves = split.clips.filter((item) => item.type === "media" && item.freeze);
+    expect(halves).toHaveLength(2);
+    for (const half of halves) {
+      if (half.type === "media") expect(half.inPoint).toBeCloseTo(frozen.inPoint);
+    }
+  });
+});
+
+describe("detachAudio", () => {
+  it("joga o áudio para a trilha de áudio e silencia o vídeo", () => {
+    const base = withAssets(createProject(), [videoAsset("a1", 10)]);
+    const added = addMediaClip(base, {
+      assetId: "a1",
+      trackId: track(base, "video").id,
+      start: 1,
+    });
+    const clip = onlyClip(added);
+    const result = detachAudio(added, clip.id);
+
+    expect(result.project).not.toBe(added);
+    expect(result.project.clips).toHaveLength(2);
+
+    const original = result.project.clips.find((item) => item.id === clip.id) as MediaClip;
+    expect(original.muted).toBe(true);
+    expect(original.audioDetached).toBe(true);
+
+    const audioClip = result.project.clips.find(
+      (item) => item.id === result.audioClipId,
+    ) as MediaClip;
+    expect(audioClip.trackId).toBe(track(base, "audio").id);
+    expect(audioClip.start).toBeCloseTo(1);
+    expect(audioClip.duration).toBeCloseTo(10);
+    expect(audioClip.muted).toBe(false);
+    expect(audioClip.freeze).toBe(false);
+  });
+
+  it("recusa clipe sem áudio, clipe já na trilha de áudio e quadro congelado", () => {
+    const silent: MediaAsset = {
+      id: "mudo",
+      name: "mudo.mp4",
+      kind: "video",
+      duration: 8,
+      width: 1080,
+      height: 1920,
+      hasAudio: false,
+    };
+    const base = withAssets(createProject(), [silent, audioAsset("s1", 6)]);
+    const video = addMediaClip(base, {
+      assetId: "mudo",
+      trackId: track(base, "video").id,
+      start: 0,
+    });
+    expect(detachAudio(video, onlyClip(video).id).project).toBe(video);
+
+    const withSound = withAssets(createProject(), [audioAsset("s1", 6)]);
+    const audio = addMediaClip(withSound, {
+      assetId: "s1",
+      trackId: track(withSound, "audio").id,
+      start: 0,
+    });
+    expect(detachAudio(audio, onlyClip(audio).id).project).toBe(audio);
+
+    const videoBase = withAssets(createProject(), [videoAsset("a1", 10)]);
+    const added = addMediaClip(videoBase, {
+      assetId: "a1",
+      trackId: track(videoBase, "video").id,
+      start: 0,
+    });
+    const frozenProject = freezeFrame(added, onlyClip(added).id, 4);
+    const frozen = frozenProject.clips.find((item) => item.type === "media" && item.freeze);
+    if (frozen) expect(detachAudio(frozenProject, frozen.id).project).toBe(frozenProject);
   });
 });

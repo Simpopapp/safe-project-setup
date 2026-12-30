@@ -1,5 +1,5 @@
 import { DEFAULT_IMAGE_DURATION, type MediaAsset, type MediaKind, type Project } from "./types";
-import type { MediaResolver } from "./frame";
+import { sourceTimeAt, type MediaResolver } from "./frame";
 
 /** Um arquivo importado: metadados + blob + URL de objeto local. */
 export interface LoadedAsset {
@@ -130,8 +130,14 @@ export class MediaRegistry {
     return this.nodes.get(assetId);
   }
 
-  /** Posiciona cada elemento no instante certo e reproduz só o que está ativo. */
-  sync(project: Project, time: number, playing: boolean): void {
+  /**
+   * Posiciona cada elemento no instante certo e reproduz só o que está ativo.
+   *
+   * `rate` é a velocidade da prévia (A26): vale para a imagem e para o som, e
+   * nunca chega à exportação. Clipe congelado (A14) nunca toca: fica parado no
+   * quadro guardado em `inPoint`.
+   */
+  sync(project: Project, time: number, playing: boolean, rate = 1): void {
     for (const clip of project.clips) {
       if (clip.type !== "media") continue;
       const node = this.nodes.get(clip.assetId);
@@ -145,9 +151,10 @@ export class MediaRegistry {
 
       node.muted = clip.muted;
       node.volume = Math.min(1, Math.max(0, clip.volume));
-      const target = clip.inPoint + Math.max(0, time - clip.start);
+      node.playbackRate = Math.min(4, Math.max(0.25, rate));
+      const target = sourceTimeAt(clip, time);
 
-      if (playing) {
+      if (playing && !clip.freeze) {
         if (Math.abs(node.currentTime - target) > 0.3) node.currentTime = target;
         if (node.paused) void node.play().catch(() => undefined);
       } else {

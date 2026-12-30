@@ -1,30 +1,61 @@
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Magnet, Scissors, Trash2, Volume2, VolumeX, Waves } from "lucide-react";
+import {
+  BookmarkPlus,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  ListChecks,
+  Magnet,
+  Scissors,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Waves,
+} from "lucide-react";
 
+import { MarkerEditor, MarkerFlags } from "@/components/editor/Markers";
+import { TimelineClip } from "@/components/editor/TimelineClip";
+import type { ClipArt } from "@/components/editor/useClipArt";
 import { Button } from "@/components/ui/button";
+import { moveClips } from "@/lib/editor/batch";
+import { adjacentMarker } from "@/lib/editor/markers";
 import { formatTime, projectDuration, snapTime } from "@/lib/editor/project";
-import { deleteClip, moveClip, trimClip } from "@/lib/editor/operations";
-import type { Clip, Project, Track } from "@/lib/editor/types";
+import { moveClip, trimClip } from "@/lib/editor/operations";
+import type { Marker, Project, Track } from "@/lib/editor/types";
 import { cn } from "@/lib/utils";
 
 type DragState =
-  | { mode: "move"; clipId: string; base: Project; startX: number; startStart: number }
+  | {
+      mode: "move";
+      clipId: string;
+      ids: string[];
+      base: Project;
+      startX: number;
+      startStart: number;
+    }
+  | { mode: "box"; startX: number; startY: number; x: number; y: number }
   | { mode: "trim-start" | "trim-end"; clipId: string; base: Project; startX: number }
-  | { mode: "seek"; base: Project };
+  | { mode: "seek" };
 
 interface TimelineProps {
   project: Project;
   time: number;
-  selectedId: string | null;
+  selectedIds: string[];
+  clipArt: Record<string, ClipArt>;
+  multiSelect: boolean;
   zoom: number;
   snapEnabled: boolean;
   ripple: boolean;
   onSeek: (time: number) => void;
-  onSelect: (id: string | null) => void;
+  onSelect: (ids: string[]) => void;
   onDraft: (next: Project) => void;
   onCommitDraft: (label: string) => void;
   onApply: (next: Project, label: string) => void;
   onSplit: () => void;
+  onDelete: () => void;
+  onAddMarker: () => void;
+  onToggleMultiSelect: () => void;
   onToggleSnap: () => void;
   onToggleRipple: () => void;
   onZoom: (zoom: number) => void;
@@ -38,11 +69,6 @@ const ROW_HEIGHT: Record<Track["kind"], number> = {
   audio: 40,
 };
 
-function clipLabel(clip: Clip, project: Project): string {
-  if (clip.type === "text") return clip.text || "Texto";
-  return project.assets[clip.assetId]?.name ?? "Clipe";
-}
-
 function trackIdAtPoint(x: number, y: number): string | null {
   const element = document.elementFromPoint(x, y);
   const row = element?.closest("[data-track-id]");
@@ -52,7 +78,9 @@ function trackIdAtPoint(x: number, y: number): string | null {
 export function Timeline({
   project,
   time,
-  selectedId,
+  selectedIds,
+  clipArt,
+  multiSelect,
   zoom,
   snapEnabled,
   ripple,
@@ -62,6 +90,9 @@ export function Timeline({
   onCommitDraft,
   onApply,
   onSplit,
+  onDelete,
+  onAddMarker,
+  onToggleMultiSelect,
   onToggleSnap,
   onToggleRipple,
   onZoom,
@@ -70,6 +101,15 @@ export function Timeline({
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = drag;
+  const [markerId, setMarkerId] = useState<string | null>(null);
+  const markers = project.markers ?? [];
+  const activeMarker = markers.find((marker) => marker.id === markerId);
+
+  const goToMarker = (marker: Marker | undefined) => {
+    if (!marker) return;
+    setMarkerId(marker.id);
+    onSeek(marker.time);
+  };
 
   const duration = projectDuration(project);
   const contentSeconds = Math.max(duration + 6, 24);
@@ -91,12 +131,25 @@ export function Timeline({
         return;
       }
 
+      if (current.mode === "box") {
+        const next = { ...current, x: event.clientX, y: event.clientY };
+        dragRef.current = next;
+        setDrag(next);
+        return;
+      }
+
       const delta = (event.clientX - current.startX) / zoom;
 
       if (current.mode === "move") {
         let start = Math.max(0, current.startStart + delta);
         if (snapEnabled) {
-          start = snapTime(current.base, start, { excludeClipId: current.clipId, threshold: 0.12 });
+          const others = current.base.clips.filter((item) => !current.ids.includes(item.id));
+          start = snapTime({ ...current.base, clips: others }, start, { threshold: 0.12 });
+        }
+        // Em grupo, o bloco anda só no tempo; sozinho, também troca de trilha.
+        if (current.ids.length > 1) {
+          onDraft(moveClips(current.base, current.ids, start - current.startStart));
+          return;
         }
         const clip = current.base.clips.find((item) => item.id === current.clipId);
         const targetTrack = trackIdAtPoint(event.clientX, event.clientY) ?? clip?.trackId;
@@ -115,10 +168,32 @@ export function Timeline({
       );
     };
 
-    const handleUp = () => {
+    const handleUp = (event: PointerEvent) => {
       const current = dragRef.current;
       if (!current) return;
-      if (current.mode !== "seek") {
+      if (current.mode === "box") {
+        const left = Math.min(current.startX, event.clientX);
+        const right = Math.max(current.startX, event.clientX);
+        const top = Math.min(current.startY, event.clientY);
+        const bottom = Math.max(current.startY, event.clientY);
+        if (right - left > 4 || bottom - top > 4) {
+          const hit = Array.from(document.querySelectorAll<HTMLElement>("[data-clip-id]"))
+            .filter((element) => {
+              const rect = element.getBoundingClientRect();
+              return (
+                rect.left < right && rect.right > left && rect.top < bottom && rect.bottom > top
+              );
+            })
+            .map((element) => element.dataset["clipId"]!);
+          onSelect(hit);
+        } else {
+          const ruler = document.querySelector<HTMLElement>("[data-timeline-ruler]");
+          onSelect([]);
+          if (ruler) {
+            onSeek(Math.max(0, (current.startX - ruler.getBoundingClientRect().left) / zoom));
+          }
+        }
+      } else if (current.mode !== "seek") {
         onCommitDraft(current.mode === "move" ? "Mover clipe" : "Aparar clipe");
       }
       setDrag(null);
@@ -132,7 +207,7 @@ export function Timeline({
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
     };
-  }, [drag, zoom, snapEnabled, onSeek, onDraft, onCommitDraft]);
+  }, [drag, zoom, snapEnabled, onSeek, onSelect, onDraft, onCommitDraft]);
 
   const tickStep = zoom >= 90 ? 1 : zoom >= 45 ? 2 : 5;
   const ticks: number[] = [];
@@ -172,16 +247,43 @@ export function Timeline({
           </Button>
           <Button
             size="sm"
+            variant={multiSelect ? "secondary" : "ghost"}
+            onClick={onToggleMultiSelect}
+            aria-pressed={multiSelect}
+            title="Selecionar vários (ou Ctrl/Shift + clique)"
+          >
+            <ListChecks className="mr-1 size-3.5" />
+            Vários
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onAddMarker} title="Marcar no playhead (M)">
+            <BookmarkPlus className="mr-1 size-3.5" />
+            Marcador
+          </Button>
+          <Button
+            size="sm"
             variant="ghost"
-            onClick={() => {
-              if (!selectedId) return;
-              onApply(
-                deleteClip(project, selectedId, ripple),
-                ripple ? "Excluir com ripple" : "Excluir clipe",
-              );
-              onSelect(null);
-            }}
-            disabled={!selectedId}
+            onClick={() => goToMarker(adjacentMarker(project, time, -1))}
+            disabled={!adjacentMarker(project, time, -1)}
+            title="Marcador anterior"
+            aria-label="Marcador anterior"
+          >
+            <ChevronLeft className="size-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => goToMarker(adjacentMarker(project, time, 1))}
+            disabled={!adjacentMarker(project, time, 1)}
+            title="Próximo marcador"
+            aria-label="Próximo marcador"
+          >
+            <ChevronRight className="size-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onDelete}
+            disabled={selectedIds.length === 0}
             title="Excluir clipe (Delete)"
           >
             <Trash2 className="mr-1 size-3.5" />
@@ -203,6 +305,10 @@ export function Timeline({
         </div>
       </div>
 
+      {activeMarker ? (
+        <MarkerEditor project={project} marker={activeMarker} onApply={onApply} />
+      ) : null}
+
       <div className="relative max-h-72 overflow-auto">
         <div style={{ width: labelWidth + contentWidth }} className="relative">
           <div className="sticky top-0 z-20 flex bg-card">
@@ -214,7 +320,7 @@ export function Timeline({
               onPointerDown={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
                 onSeek(Math.max(0, (event.clientX - rect.left) / zoom));
-                setDrag({ mode: "seek", base: project });
+                setDrag({ mode: "seek" });
               }}
             >
               {ticks.map((second) => (
@@ -226,6 +332,7 @@ export function Timeline({
                   {formatTime(second)}
                 </span>
               ))}
+              <MarkerFlags markers={markers} zoom={zoom} onPick={goToMarker} />
             </div>
           </div>
 
@@ -270,89 +377,55 @@ export function Timeline({
                 style={{ width: contentWidth, height: ROW_HEIGHT[track.kind] }}
                 onPointerDown={(event) => {
                   if (event.target !== event.currentTarget) return;
-                  onSelect(null);
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  onSeek(Math.max(0, (event.clientX - rect.left) / zoom));
+                  const { clientX: x, clientY: y } = event;
+                  setDrag({ mode: "box", startX: x, startY: y, x, y });
                 }}
               >
                 {project.clips
                   .filter((clip) => clip.trackId === track.id)
-                  .map((clip) => {
-                    const selected = clip.id === selectedId;
-                    return (
-                      <div
-                        key={clip.id}
-                        data-testid={`clip-${clip.id}`}
-                        data-clip-id={clip.id}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${clipLabel(clip, project)} em ${formatTime(clip.start)}`}
-                        className={cn(
-                          "absolute top-1 bottom-1 flex cursor-grab items-center overflow-hidden rounded-md border text-[11px]",
-                          clip.type === "text"
-                            ? "border-chart-4/60 bg-chart-4/20"
-                            : track.kind === "audio"
-                              ? "border-chart-2/60 bg-chart-2/20"
-                              : "border-primary/50 bg-primary/15",
-                          selected ? "ring-2 ring-ring" : "",
-                          clip.locked ? "cursor-not-allowed opacity-70" : "",
-                        )}
-                        style={{
-                          left: clip.start * zoom,
-                          width: Math.max(10, clip.duration * zoom),
-                        }}
-                        onPointerDown={(event) => {
-                          event.stopPropagation();
-                          onSelect(clip.id);
-                          setDrag({
-                            mode: "move",
-                            clipId: clip.id,
-                            base: project,
-                            startX: event.clientX,
-                            startStart: clip.start,
-                          });
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            onSelect(clip.id);
-                          }
-                        }}
-                      >
-                        <span className="pointer-events-none truncate px-1.5">
-                          {clipLabel(clip, project)}
-                        </span>
-                        <span
-                          role="presentation"
-                          className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-foreground/30"
-                          onPointerDown={(event) => {
-                            event.stopPropagation();
-                            onSelect(clip.id);
-                            setDrag({
-                              mode: "trim-start",
-                              clipId: clip.id,
-                              base: project,
-                              startX: event.clientX,
-                            });
-                          }}
-                        />
-                        <span
-                          role="presentation"
-                          className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize bg-foreground/30"
-                          onPointerDown={(event) => {
-                            event.stopPropagation();
-                            onSelect(clip.id);
-                            setDrag({
-                              mode: "trim-end",
-                              clipId: clip.id,
-                              base: project,
-                              startX: event.clientX,
-                            });
-                          }}
-                        />
-                      </div>
-                    );
-                  })}
+                  .map((clip) => (
+                    <TimelineClip
+                      key={clip.id}
+                      clip={clip}
+                      asset={clip.type === "media" ? project.assets[clip.assetId] : undefined}
+                      art={clip.type === "media" ? clipArt[clip.assetId] : undefined}
+                      trackKind={track.kind}
+                      zoom={zoom}
+                      selected={selectedIds.includes(clip.id)}
+                      onActivate={() => onSelect([clip.id])}
+                      onPress={(event) => {
+                        event.stopPropagation();
+                        if (multiSelect || event.shiftKey || event.ctrlKey || event.metaKey) {
+                          onSelect(
+                            selectedIds.includes(clip.id)
+                              ? selectedIds.filter((id) => id !== clip.id)
+                              : [...selectedIds, clip.id],
+                          );
+                          return;
+                        }
+                        const ids = selectedIds.includes(clip.id) ? selectedIds : [clip.id];
+                        onSelect(ids);
+                        setDrag({
+                          mode: "move",
+                          clipId: clip.id,
+                          ids,
+                          base: project,
+                          startX: event.clientX,
+                          startStart: clip.start,
+                        });
+                      }}
+                      onTrim={(edge, event) => {
+                        event.stopPropagation();
+                        onSelect([clip.id]);
+                        setDrag({
+                          mode: edge === "start" ? "trim-start" : "trim-end",
+                          clipId: clip.id,
+                          base: project,
+                          startX: event.clientX,
+                        });
+                      }}
+                    />
+                  ))}
               </div>
             </div>
           ))}
@@ -366,6 +439,18 @@ export function Timeline({
           </div>
         </div>
       </div>
+
+      {drag?.mode === "box" ? (
+        <div
+          className="pointer-events-none fixed z-30 border border-primary bg-primary/20"
+          style={{
+            left: Math.min(drag.startX, drag.x),
+            top: Math.min(drag.startY, drag.y),
+            width: Math.abs(drag.x - drag.startX),
+            height: Math.abs(drag.y - drag.startY),
+          }}
+        />
+      ) : null}
     </section>
   );
 }

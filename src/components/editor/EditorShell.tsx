@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play, Redo2, RotateCcw, Type, Undo2 } from "lucide-react";
 
+import { BatchPanel } from "@/components/editor/BatchPanel";
 import { ExportPanel } from "@/components/editor/ExportPanel";
 import { Inspector } from "@/components/editor/Inspector";
 import { MediaLibrary } from "@/components/editor/MediaLibrary";
 import { PreviewStage } from "@/components/editor/PreviewStage";
 import { Timeline } from "@/components/editor/Timeline";
+import { useClipArt } from "@/components/editor/useClipArt";
 import { Button } from "@/components/ui/button";
+import { deleteClips, duplicateClips, updateMediaClips } from "@/lib/editor/batch";
+import { addMarker } from "@/lib/editor/markers";
 import {
   addMediaClip,
   addTextClip,
-  deleteClip,
-  duplicateClip,
   splitAllAt,
   splitClip,
   updateMediaClip,
@@ -38,7 +40,13 @@ import {
   projectDuration,
 } from "@/lib/editor/project";
 import { loadProject, saveProject } from "@/lib/editor/storage";
-import { MIN_CLIP_DURATION, type AspectId, type Project, type Track } from "@/lib/editor/types";
+import {
+  MIN_CLIP_DURATION,
+  type AspectId,
+  type FilterId,
+  type Project,
+  type Track,
+} from "@/lib/editor/types";
 
 export function EditorShell() {
   const [history, setHistory] = useState(() => createHistory(createProject()));
@@ -50,7 +58,8 @@ export function EditorShell() {
 
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [blobs, setBlobs] = useState<Map<string, Blob>>(new Map());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelectedIds] = useState<string[]>([]);
+  const [multiSelect, setMultiSelect] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [zoom, setZoom] = useState(90);
@@ -63,10 +72,17 @@ export function EditorShell() {
   const [restored, setRestored] = useState(false);
 
   const duration = projectDuration(project);
+  // Desfazer pode remover clipes que estavam selecionados.
+  const selectedIds = useMemo(
+    () => selection.filter((id) => project.clips.some((clip) => clip.id === id)),
+    [project.clips, selection],
+  );
+  const selectedId = selectedIds.length === 1 ? selectedIds[0]! : null;
   const selectedClip = useMemo(
     () => project.clips.find((clip) => clip.id === selectedId) ?? null,
     [project.clips, selectedId],
   );
+  const clipArt = useClipArt(project.assets, urls, blobs);
 
   const apply = useCallback((next: Project, label: string) => {
     setHistory((current) => commit(current, next, label));
@@ -84,7 +100,12 @@ export function EditorShell() {
     void loadProject()
       .then((saved) => {
         if (cancelled) return;
-        if (saved && Object.keys(saved.project.assets).length > 0) {
+        if (
+          saved &&
+          (saved.project.clips.length > 0 ||
+            Object.keys(saved.project.assets).length > 0 ||
+            saved.project.markers?.length)
+        ) {
           setHistory(createHistory(saved.project));
           setUrls(saved.urls);
           setBlobs(saved.blobs);
@@ -101,7 +122,11 @@ export function EditorShell() {
   useEffect(() => {
     if (!restored) return;
     // Projeto vazio não vale um autosave: evita sobrescrever um projeto salvo.
-    if (project.clips.length === 0 && Object.keys(project.assets).length === 0) return;
+    const empty =
+      project.clips.length === 0 &&
+      Object.keys(project.assets).length === 0 &&
+      !project.markers?.length;
+    if (empty) return;
     const timer = window.setTimeout(() => {
       void saveProject(project, blobs).catch(() => undefined);
     }, 600);
@@ -203,7 +228,7 @@ export function EditorShell() {
     if (next === project) return;
     apply(next, "Adicionar texto");
     const created = next.clips.at(-1);
-    if (created) setSelectedId(created.id);
+    if (created) setSelectedIds([created.id]);
   };
 
   const handleSplit = () => {
@@ -222,20 +247,33 @@ export function EditorShell() {
   };
 
   const handleDelete = () => {
-    if (!selectedId) return;
-    const next = deleteClip(project, selectedId, ripple);
+    const next = deleteClips(project, selectedIds, ripple);
     if (next === project) return;
-    apply(next, ripple ? "Excluir com ripple" : "Excluir clipe");
-    setSelectedId(null);
+    const base = ripple ? "Excluir com ripple" : "Excluir clipe";
+    apply(next, selectedIds.length > 1 ? `Excluir ${selectedIds.length} clipes` : base);
+    setSelectedIds([]);
   };
 
   const handleDuplicate = () => {
-    if (!selectedId) return;
-    const next = duplicateClip(project, selectedId);
+    const result = duplicateClips(project, selectedIds);
+    if (result.project === project) return;
+    apply(
+      result.project,
+      result.ids.length > 1 ? `Duplicar ${result.ids.length} clipes` : "Duplicar clipe",
+    );
+    setSelectedIds(result.ids);
+  };
+
+  const handleBatchFilter = (filter: FilterId) => {
+    const next = updateMediaClips(project, selectedIds, { filter });
+    if (next !== project) apply(next, "Filtro em lote");
+  };
+
+  const handleAddMarker = () => {
+    const next = addMarker(project, time);
     if (next === project) return;
-    apply(next, "Duplicar clipe");
-    const created = next.clips.at(-1);
-    if (created) setSelectedId(created.id);
+    apply(next, "Adicionar marcador");
+    setStatus(`Marcador em ${formatTime(time)}. Toque na bandeira para anotar.`);
   };
 
   const handleMediaPatch = (clipId: string, patch: MediaClipPatch, label: string) => {
@@ -293,7 +331,7 @@ export function EditorShell() {
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
-        if (!selectedId) return;
+        if (selectedIds.length === 0) return;
         event.preventDefault();
         handleDelete();
         return;
@@ -306,6 +344,11 @@ export function EditorShell() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") {
         event.preventDefault();
         setHistory((current) => redo(current));
+        return;
+      }
+      if (event.key.toLowerCase() === "m" && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        handleAddMarker();
         return;
       }
       if (event.key.toLowerCase() === "s" && !event.metaKey && !event.ctrlKey) {
@@ -416,27 +459,41 @@ export function EditorShell() {
           </div>
         </div>
 
-        <Inspector
-          project={project}
-          clip={selectedClip}
-          onMediaPatch={handleMediaPatch}
-          onTextPatch={handleTextPatch}
-          onAspect={handleAspect}
-          onSplit={handleSplit}
-          onDuplicate={handleDuplicate}
-          onDelete={handleDelete}
-        />
+        {selectedIds.length > 1 ? (
+          <BatchPanel
+            count={selectedIds.length}
+            onFilter={handleBatchFilter}
+            onDuplicate={handleDuplicate}
+            onDelete={handleDelete}
+          />
+        ) : (
+          <Inspector
+            project={project}
+            clip={selectedClip}
+            onMediaPatch={handleMediaPatch}
+            onTextPatch={handleTextPatch}
+            onAspect={handleAspect}
+            onSplit={handleSplit}
+            onDuplicate={handleDuplicate}
+            onDelete={handleDelete}
+          />
+        )}
       </div>
 
       <Timeline
         project={view}
         time={time}
-        selectedId={selectedId}
+        selectedIds={selectedIds}
+        clipArt={clipArt}
+        multiSelect={multiSelect}
         zoom={zoom}
         snapEnabled={snapEnabled}
         ripple={ripple}
         onSeek={seek}
-        onSelect={setSelectedId}
+        onSelect={setSelectedIds}
+        onDelete={handleDelete}
+        onAddMarker={handleAddMarker}
+        onToggleMultiSelect={() => setMultiSelect((current) => !current)}
         onDraft={handleDraft}
         onCommitDraft={handleCommitDraft}
         onApply={applyFromView}

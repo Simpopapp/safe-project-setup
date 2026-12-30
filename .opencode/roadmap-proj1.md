@@ -13,14 +13,14 @@
 - [x] **F0.5** Interface do editor em pt-BR: biblioteca de mídia, palco de prévia com playhead, timeline multitrilha com ímã, zoom e régua, painel de propriedades. — Evidência: `EditorShell.tsx`, `Timeline.tsx`, `PreviewStage.tsx`, `Inspector.tsx`, `MediaLibrary.tsx`; verificado no app (dois clipes, playhead, ímã/ripple, zoom).
 - [x] **F0.6** Texto, transição e filtros aplicáveis com prévia imediata (G01+, F01, E07 básico). — Evidência: `looks.ts` (6 filtros, 3 entradas) + painel de propriedades; no app, o texto entrou como camada própria e a exportação compôs vídeo + texto.
 - [x] **F0.7** Exportação 720p/1080p composta pelo mesmo renderizador, com áudio mixado e download do arquivo (L01 essencial). — Evidência: `export.ts`; no app, "Pronto: 1080×1920, 3.0s" com botão Baixar (o preset vale como lado curto: vertical 1080p sai 1080×1920).
-- [ ] **F0.8** Autosave local (IndexedDB: projeto + blobs) e retomada após recarregar (U10 parcial, M01 parcial). — Parcial: `storage.ts` grava projeto + blobs (registro com clipes/ativos lido de volta no IndexedDB). A retomada após recarregar **não** foi verificada automaticamente porque o navegador de verificação começa com perfil vazio a cada carregamento (IndexedDB ausente). Falta validar em navegador persistente.
+- [x] **F0.8** Autosave local (IndexedDB: projeto + blobs) e retomada após recarregar (U10 parcial, M01 parcial). — Evidência: `storage.ts`; no app, uma nova instância na mesma origem (quadro que recarrega `/`) voltou com 3 clipes, marcador, miniaturas e waveform, e a prévia pintou o quadro em 00:00 (pixel conferido).
 - [x] **F0.9** Gates locais: testes do motor e do renderizador, `tsc --noEmit`, build de produção e verificação do fluxo no app em execução. — Evidência: 33 testes em 5 arquivos, `tsc --noEmit` limpo, lint sem erros (6 avisos herdados de `components/ui`), `bun run build` verde.
 
-**Gates F0:** G-I — testes verdes ✅, build verde ✅, fluxo verificado no app ✅ (importar 2 clipes, dividir, excluir com ripple, desfazer, exportar). Pendente de G-I: retomada após recarregar (F0.8) em navegador persistente. G-E — nenhum. G-P — nenhum (nada publicado nesta fase).
+**Gates F0:** G-I — testes verdes ✅, build verde ✅, fluxo verificado no app ✅ (importar 2 clipes, dividir, excluir com ripple, desfazer, exportar). Retomada após recarregar verificada (F0.8). G-E — nenhum. G-P — nenhum (nada publicado nesta fase).
 
 ## F1 — MVP de edição (área A, B básico, C01/C05/C11, E01/E02/E14, F01, G texto/SRT, L export)
 
-- [ ] Timeline completa: seleção múltipla em lote, marcadores, navegação rápida, loop e velocidade de prévia, miniaturas e waveform, congelar quadro, reverter, separar áudio (A06, A14, A15, A18, A24, A25, A26, A28).
+- [ ] Timeline completa: seleção múltipla em lote, marcadores, navegação rápida, loop e velocidade de prévia, miniaturas e waveform, congelar quadro, reverter, separar áudio (A06, A14, A15, A18, A24, A25, A26, A28). — Parcial: **A06** (`batch.ts`; clique com Shift/Ctrl, botão "Vários", caixa de seleção, mover/duplicar/excluir/filtro em um passo), **A24** (`markers.ts`; cor, nota, anterior/próximo, ímã) e **A28** (`clip-art.ts`; miniaturas e waveform progressivos) prontos: 38 testes, `tsc`, lint e build verdes, fluxos exercidos no app. Faltam A14, A15, A18, A25, A26.
 - [ ] Transformação e composição: posição/escala/rotação/âncora, recortar, proporções, PiP, tela dividida, formas e bordas (B01, B03, B04, B18, B19, B25, B27, B28).
 - [ ] Texto e legendas: estilos, animação, zona segura, SRT manual, queimar legendas (área G).
 - [ ] Áudio: música da biblioteca livre, fade in/out, ducking básico, volume por clipe (área H básica).
@@ -71,4 +71,4 @@
 
 **Gates F6:** G-I — código e build local. **G-E — aparelhos físicos e autorização de publicação nas lojas.** G-P — publicação.
 
-**Próximo remix:** F1 (MVP de edição), começando por seleção múltipla em lote, marcadores e miniaturas/waveform (A06, A24, A28) sobre a base de `src/lib/editor`. Fechar F0.8 (retomada do autosave) num navegador persistente. F3–F6 dependem de gates externos e ficam abertas.
+**Próximo remix:** F1, restante da timeline (A14, A15, A18, A25, A26) e depois transformação/composição, sobre `src/lib/editor`. F3–F6 dependem de gates externos e ficam abertas.

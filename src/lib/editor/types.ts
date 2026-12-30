@@ -83,6 +83,14 @@ export interface Track {
   hidden: boolean;
 }
 
+/** Ponto anotado na timeline (A24). */
+export interface Marker {
+  id: string;
+  time: number;
+  color: string;
+  note: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -94,6 +102,8 @@ export interface Project {
   tracks: Track[];
   clips: Clip[];
   assets: Record<string, MediaAsset>;
+  /** Opcional: projetos salvos antes dos marcadores não têm o campo. */
+  markers?: Marker[];
   updatedAt: number;
 }
 

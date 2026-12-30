@@ -102,7 +102,7 @@ export interface SnapOptions {
  */
 export function snapTime(project: Project, time: number, options: SnapOptions = {}): number {
   const threshold = options.threshold ?? 0.12;
-  const candidates: number[] = [0];
+  const candidates: number[] = [0, ...(project.markers ?? []).map((marker) => marker.time)];
   for (const clip of project.clips) {
     if (clip.id === options.excludeClipId) continue;
     candidates.push(clip.start, clip.start + clip.duration);

@@ -59,12 +59,15 @@ export function PreviewStage({ project, urls, time, playing }: PreviewStageProps
         project.height,
       );
     };
+    // Sem salto (projeto restaurado em 00:00), é o carregamento que traz o quadro.
     const nodes = Object.keys(project.assets)
       .map((assetId) => registry.node(assetId))
-      .filter((node): node is HTMLVideoElement => node instanceof HTMLVideoElement);
+      .filter((node) => node !== undefined);
+    const events = ["seeked", "loadeddata", "load"];
 
-    nodes.forEach((node) => node.addEventListener("seeked", repaint));
-    return () => nodes.forEach((node) => node.removeEventListener("seeked", repaint));
+    nodes.forEach((node) => events.forEach((name) => node.addEventListener(name, repaint)));
+    return () =>
+      nodes.forEach((node) => events.forEach((name) => node.removeEventListener(name, repaint)));
   }, [project, registry]);
 
   return (
